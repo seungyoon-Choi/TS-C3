@@ -1,0 +1,16 @@
+
+n_levels = 3
+
+d_model = 128
+
+batch_size = 128
+tst_epochs = 20
+var_epochs = 15
+cls_epochs = 20
+
+
+uni=0
+num_variable=12
+num_classes=5
+
+use_rope
