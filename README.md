@@ -24,6 +24,8 @@ You can download the datasets (MIMIC-III, PTB-XL, Home Credit, Sleep-EDF, OpenPa
 5. OpenPack
   https://open-pack.github.io/
 
+For comprehensive details regarding the preprocessing pipeline, please refer to the `preprocessing/` folder.
+
 ## Requirments
 - Python version: 3.10.14
 - Pytorch version: 2.2.2
