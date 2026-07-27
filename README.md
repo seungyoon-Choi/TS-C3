@@ -12,14 +12,17 @@ Context-aware time series classification framework designed to address decision 
 
 
 ## Dataset
-You can download the datasets (MIMIC-III, PTB-XL, Home Credit) from the following links.
+You can download the datasets (MIMIC-III, PTB-XL, Home Credit, Sleep-EDF, OpenPack) from the following links.
 1. MIMIC-III
   https://physionet.org/content/mimiciii/1.4/
 2. PTB-XL
   https://physionet.org/content/ptb-xl/1.0.3/
 3. Home Credit
   https://www.kaggle.com/c/home-credit-default-risk
-
+4. Sleep-EDF
+  https://physionet.org/content/sleep-edfx/1.0.0/
+5. OpenPack
+  https://open-pack.github.io/
 
 ## Requirments
 - Python version: 3.10.14
