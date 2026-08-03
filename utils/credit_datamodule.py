@@ -164,8 +164,11 @@ class GroupDataModule(L.LightningDataModule):
         self.train_set, self.val_set = random_split(
             train_val, [0.8, 0.2], generator=torch.Generator().manual_seed(fix_seed)
         )
+        # Compute standardization stats from the train split only, then apply to
+        # train+val. This prevents validation data from leaking into the statistics.
+        group_stats = train_val.compute_group_stats(self.train_set.indices)
+        train_val.apply_standardization()
         self.idx_container = train_val.idx_list
-        group_stats = train_val.group_stats
 
         if self.label_flag:
             self.focal_loss_alpha = train_val.focal_loss_alpha
@@ -247,8 +250,11 @@ class DataModule(L.LightningDataModule):
         self.train_set, self.val_set = random_split(
             train_val, [0.8, 0.2], generator=torch.Generator().manual_seed(fix_seed)
         )
+        # Compute standardization stats from the train split only, then apply to
+        # train+val. This prevents validation data from leaking into the statistics.
+        group_stats = train_val.compute_group_stats(self.train_set.indices)
+        train_val.apply_standardization()
         self.idx_container = train_val.idx_list
-        group_stats = train_val.group_stats
 
         if self.label_flag:
             self.focal_loss_alpha = train_val.focal_loss_alpha
@@ -271,36 +277,35 @@ class Credit(Dataset):
         self.step1_flag = step1_flag
         self.group_stats = group_stats
         self.num_gen = num_gen
+        self._standardized = False
 
         self.__read_data__(min_length, max_length)
 
     def __read_data__(self, min_length, max_length):
         df = pd.read_csv(self.datapath)
-        
+
         if self.task == 'Train':
             self.idx_list = []
             for _, col in df.iloc[:, 1:9].items():
                 self.idx_list.append(list(col.unique()))
 
-        ##### Config ##### 
+        ##### Config #####
         seq_col_name = 'time_series_str'
         group_id_name = 'group_id'
         label_col_name = 'TARGET'
         ##################
 
         df[seq_col_name] = df[seq_col_name].apply(lambda s: np.array(ast.literal_eval(s.replace('i', 'e')), dtype=np.float64))
-        
-        if self.task == 'Train':
-            group_cat = df.groupby(group_id_name)[seq_col_name].apply(lambda group: np.concatenate(group.values))
-            self.group_stats = {
-                gid: (arr.mean(), np.maximum(arr.std(ddof=0), 1e-2))
-                for gid, arr in group_cat.items()
-            }
-        
-        df['seq_len'] = df[seq_col_name].apply(lambda x: len(x))
-        df = df[(df['seq_len'] >= min_length) & (df['seq_len'] <= max_length)]        
 
-        df[seq_col_name] = df.apply(lambda row: standardize_seq(row[seq_col_name], self.group_stats, row[group_id_name]), axis=1)
+        df['seq_len'] = df[seq_col_name].apply(lambda x: len(x))
+        df = df[(df['seq_len'] >= min_length) & (df['seq_len'] <= max_length)]
+
+        # Standardization statistics must come from the train split only (see
+        # compute_group_stats/apply_standardization, called after random_split).
+        # For the Test set the train-derived group_stats are passed in and applied here.
+        if self.task != 'Train' and self.group_stats is not None:
+            df[seq_col_name] = df.apply(lambda row: standardize_seq(row[seq_col_name], self.group_stats, row[group_id_name]), axis=1)
+            self._standardized = True
 
         if self.label_flag:
             if self.step1_flag:
@@ -320,6 +325,33 @@ class Credit(Dataset):
         self.embd_ids = df.iloc[:, 1:9].apply(list, axis=1)
         self.group_id = df[group_id_name]
         
+    def compute_group_stats(self, indices):
+        """Compute group-level (mean, std) using only the given row indices (train split)."""
+        sub_seqs = self.seq.iloc[indices]
+        sub_gids = self.group_id.iloc[indices]
+
+        groups = {}
+        for gid, seq in zip(sub_gids, sub_seqs):
+            groups.setdefault(gid, []).append(np.array(seq))
+
+        self.group_stats = {
+            gid: (np.concatenate(arrs).mean(),
+                  np.maximum(np.concatenate(arrs).std(ddof=0), 1e-2))
+            for gid, arrs in groups.items()
+        }
+        return self.group_stats
+
+    def apply_standardization(self):
+        """Standardize every sequence in place using the current group_stats."""
+        if self._standardized:
+            return
+        self.seq = pd.Series(
+            [standardize_seq(seq, self.group_stats, gid)
+             for seq, gid in zip(self.seq, self.group_id)],
+            index=self.seq.index
+        )
+        self._standardized = True
+
     def __getitem__(self, index):
         if self.label_flag:
             return self.seq.iloc[index], self.embd_ids.iloc[index], self.group_id.iloc[index], self.y.iloc[index], index

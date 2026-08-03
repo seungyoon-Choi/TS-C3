@@ -1,0 +1,38 @@
+# ---- large artifacts / data (never commit) ----
+*.pt
+*.ckpt
+*.pth
+*.npy
+*.npz
+
+# datasets
+datasets/
+data/
+
+# training / experiment outputs
+lightning_logs/
+ckpts/
+logs/
+wandb/
+group_analysis_results/
+prediction_results/
+*results*.txt
+group_preds_*.pt
+group_*.pt
+backbone_embeddings_*.pt
+*_gen_data.pt
+
+# figures
+*.png
+*.pdf
+
+# python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.ipynb_checkpoints/
+
+# editor / env
+.vscode/
+.idea/
+.DS_Store

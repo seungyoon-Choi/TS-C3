@@ -19,7 +19,7 @@ class MLPHead(nn.Module):
     def __init__(self, n_levels, d_model, n_layers, num_classes, dropout=0.2):
         super().__init__()
 
-        d_layer = (n_levels+1) * d_model
+        d_layer = 2 * d_model
 
         self.layers = nn.ModuleList([
             nn.Sequential(

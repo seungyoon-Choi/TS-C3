@@ -17,7 +17,6 @@ from sklearn.metrics import roc_auc_score, average_precision_score, f1_score, ac
 from sklearn.preprocessing import label_binarize
 
 from utils.config import config_parser
-from utils.mimic_datamodule import DataModule, GroupDataModule
 from utils.schedulers import WarmupCosineSchedule
 from models.framework import Framework
 from utils.loss import FocalLoss, Multiclass_FocalLoss
@@ -26,6 +25,9 @@ from utils.backbone_network import Chronos, Moirai, TimeMoE, TSTEncoder, TS2VecE
 from models.PatchTST import PatchTST
 
 fix_seed = 2025
+# Datasets with multi-class targets (softmax head + multi-class metrics).
+# Everything else is treated as binary.
+MULTICLASS_DATASETS = ('ptb', 'sleepedf', 'openpack')
 torch.set_float32_matmul_precision('high')
 import warnings
 warnings.filterwarnings('ignore')
@@ -167,10 +169,11 @@ class Stage2_Module(L.LightningModule):
     '''
     Group Delta Training
     '''
-    def __init__(self, args, expname, idx_container):
+    def __init__(self, args, expname, idx_container, seed=2025):
         super().__init__()
 
         self.data = args.data
+        self.seed = seed
         args.task = 'delta'
         self.model = Framework(args, idx_container=idx_container, uni=args.uni)
         model_dict = torch.load(f'ckpts/{args.data}/TS-C3/{expname}/variable/best.ckpt')['state_dict']
@@ -231,14 +234,14 @@ class Stage2_Module(L.LightningModule):
     def on_train_end(self):
         gen_data = self.model.generator_sample(self.trainer.train_dataloader, self.device)
         args.num_gen = int(gen_data['generated_samples'].shape[0])
-        torch.save(gen_data, f'{self.data}_gen_data.pt')
+        torch.save(gen_data, f'{self.data}_seed{self.seed}_gen_data.pt')
 
 
 class Stage3_Module(L.LightningModule):
     def __init__(self, args, expname, idx_container, alpha, syn_data_path, visualize_flag=False):
         super().__init__()
 
-        if args.data == 'ptb':
+        if args.data in MULTICLASS_DATASETS:
             self.loss_fn = Multiclass_FocalLoss(alpha)
         else:
             self.loss_fn = FocalLoss(alpha)
@@ -286,7 +289,7 @@ class Stage3_Module(L.LightningModule):
                 self.master_container = []
     
     def sync_and_clear(self, idx, true_len=-1, visualize_flag=False):
-        if self.data != 'ptb':
+        if self.data not in MULTICLASS_DATASETS:
         
             all_probs = torch.cat([t.flatten() for t in self.all_gather(self.local_probs[idx])])[:true_len]
             all_targets = torch.cat([t.flatten() for t in self.all_gather(self.local_targets[idx])])[:true_len]
@@ -388,7 +391,7 @@ class Stage3_Module(L.LightningModule):
             print("No generated data file found.")
 
     def on_train_epoch_start(self):
-        if hasattr(self, 'generated_samples') and len(self.generated_samples)>0:
+        if hasattr(self, 'generated_samples') and self.generated_samples is not None and len(self.generated_samples)>0:
             self.num_syn_samples = len(self.generated_samples)
             self.syn_perm_indices = torch.randperm(self.num_syn_samples, device=self.device)
             self.num_real_batches = len(self.trainer.train_dataloader)
@@ -416,7 +419,7 @@ class Stage3_Module(L.LightningModule):
 
         embed = F.normalize(embed, p=2, dim=1)
 
-        if hasattr(self, 'generated_samples') and len(self.generated_samples)>0:
+        if hasattr(self, 'generated_samples') and self.generated_samples is not None and len(self.generated_samples)>0:
             start_idx = batch_idx * self.syn_batch_size
             end_idx = min(start_idx + self.syn_batch_size, self.num_syn_samples)
 
@@ -440,7 +443,7 @@ class Stage3_Module(L.LightningModule):
             pass
 
         logits = self.model(self.embedder, seq, embed, k_mask, embd_ids, y)
-        if self.data == 'ptb':
+        if self.data in MULTICLASS_DATASETS:
             prob = F.softmax(logits, dim=1)
             loss = self.loss_fn(prob, y)
             y_hat = torch.argmax(prob, dim=1)
@@ -489,7 +492,7 @@ class Stage3_Module(L.LightningModule):
 
         logits = self.model(self.embedder, seq, embed, k_mask, embd_ids, y)
 
-        if self.data == 'ptb':
+        if self.data in MULTICLASS_DATASETS:
             prob = F.softmax(logits, dim=1)
             y_hat = torch.argmax(prob, dim=1)
             self.local_probs[1].append(prob.detach())
@@ -530,7 +533,7 @@ class Stage3_Module(L.LightningModule):
 
         logits = self.model(self.embedder, seq, embed, k_mask, embd_ids, y)
 
-        if self.data == 'ptb':
+        if self.data in MULTICLASS_DATASETS:
             prob = F.softmax(logits, dim=1)
             y_hat = torch.argmax(prob, dim=1)
             self.local_probs[1].append(prob.detach())
@@ -610,16 +613,39 @@ class Stage3_Module(L.LightningModule):
 
 
 if __name__ == '__main__':
-    seed_everything(fix_seed, workers=True)
-    torch.set_num_threads(8)
-
     parser = config_parser()
     args = parser.parse_args()
+    fix_seed = args.seed
+    seed_everything(fix_seed, workers=True)
+    torch.set_num_threads(8)
     gpus = [int(n) for n in args.gpus.split(',')]
     
-    config=args.config_file.split("/", 1)[1] 
-    expname = f'{config[:-4]}'
+    if not hasattr(args, 'inf_batch_size'):
+        args.inf_batch_size = args.batch_size
+    if not hasattr(args, 'inf_data'):
+        args.inf_data = args.data
+    if not hasattr(args, 'inf_only'):
+        args.inf_only = False
+    if not hasattr(args, 'num_gen'):
+        args.num_gen = 0
+    if not hasattr(args, 'freq_module'):
+        args.freq_module = False
 
+    config=args.config_file.split("/", 1)[1]
+    expname = f'{config[:-4]}/seed_{fix_seed}'
+
+    if args.data == 'industry':
+        from utils.industry_datamodule import DataModule, GroupDataModule
+    elif args.data == 'credit':
+        from utils.credit_datamodule import DataModule, GroupDataModule
+    elif args.data in ['mimic', 'mimic_v2']:
+        from utils.mimic_datamodule import DataModule, GroupDataModule
+    elif args.data == 'ptb':
+        from utils.ptb_datamodule import DataModule, GroupDataModule
+    elif args.data == 'sleepedf':
+        from utils.sleepedf_datamodule import DataModule, GroupDataModule
+    elif args.data == 'openpack':
+        from utils.openpack_datamodule import DataModule, GroupDataModule
 
     if args.backbone_network in ['ts2vec', 'tst', 'patchtst', 'timemae', 'ts-tcc']:
         args.task = 'pretrain'
@@ -666,7 +692,7 @@ if __name__ == '__main__':
     s2_datamodule = GroupDataModule(args, 0, label_flag=True, step1_flag=True)
     idx_container = s2_datamodule.idx_container
 
-    s2_module = Stage2_Module(args, expname, idx_container)
+    s2_module = Stage2_Module(args, expname, idx_container, seed=fix_seed)
     s2_callback = ModelCheckpoint(
         dirpath=f'ckpts/{args.data}/TS-C3/{expname}/variable_v2',
         monitor=f'{args.data}/Stage 2 validation loss',
@@ -685,7 +711,7 @@ if __name__ == '__main__':
     datamodule = DataModule(args, args.num_gen, label_flag=True)
     idx_container = datamodule.idx_container
     alpha = datamodule.focal_loss_alpha
-    syn_data_path = f""
+    syn_data_path = f"{args.data}_seed{fix_seed}_gen_data.pt"
 
     args.task = 'classification'
     module = Stage3_Module(args, expname, idx_container, alpha, syn_data_path, visualize_flag=False)

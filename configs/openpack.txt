@@ -1,0 +1,19 @@
+
+n_levels = 6
+
+d_model = 128
+
+batch_size = 64
+tst_epochs = 20
+var_epochs = 15
+cls_epochs = 20
+
+patch_len = 8
+min_length = 30
+max_length = 512
+
+uni=0
+num_variable=6
+num_classes=10
+
+use_rope

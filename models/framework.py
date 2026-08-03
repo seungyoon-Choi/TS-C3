@@ -13,6 +13,10 @@ from utils.backbone_network import Chronos, Moirai, TimeMoE, TSTEncoder, TS2VecE
 from utils.loss import RankingLoss
 from .delta import DeltaModel
 
+# Datasets with multi-class targets (softmax head sized by num_classes).
+# Everything else uses a single-logit binary head.
+MULTICLASS_DATASETS = ('ptb', 'sleepedf', 'openpack')
+
 class Framework(nn.Module):
     def __init__(self, args, tst_flag=False, idx_container=None, uni=False):
         super().__init__()
@@ -75,7 +79,11 @@ class Framework(nn.Module):
             self.variable = Variable(args.n_levels, idx_container, args.d_model, args.vn_layers,
                                      args.vn_heads, args.vd_ff, args.pool_layers)
             if self.task == 'classification':
-                self.head = ClassificationHead(args)
+                import copy
+                cls_args = copy.copy(args)
+                if args.data not in MULTICLASS_DATASETS:
+                    cls_args.num_classes = 1
+                self.head = ClassificationHead(cls_args)
             elif self.task == 'delta':
                 #self.loss_fn = nn.MSELoss()
                 self.loss_fn = lambda x, y: 1.0 - F.cosine_similarity(x, y).mean()
@@ -91,8 +99,8 @@ class Framework(nn.Module):
         self.backbone = args.backbone_network
         self.inf_only = args.inf_only
         
-        if args.data == 'ptb':
-            self.num_classes = 5
+        if args.data in MULTICLASS_DATASETS:
+            self.num_classes = args.num_classes
         else:
             self.num_classes = 2
 

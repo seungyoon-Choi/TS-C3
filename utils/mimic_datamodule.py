@@ -169,8 +169,11 @@ class GroupDataModule(L.LightningDataModule):
         self.train_set, self.val_set = random_split(
             train_val, [0.8, 0.2], generator=torch.Generator().manual_seed(fix_seed)
         )
+        # Compute standardization stats from the train split only, then apply to
+        # train+val. This prevents validation data from leaking into the statistics.
+        group_stats = train_val.compute_group_stats(self.train_set.indices)
+        train_val.apply_standardization()
         self.idx_container = train_val.idx_list
-        group_stats = train_val.group_stats
 
         if self.label_flag:
             self.focal_loss_alpha = train_val.focal_loss_alpha
@@ -279,8 +282,11 @@ class DataModule(L.LightningDataModule):
         self.train_set, self.val_set = random_split(
             train_val, [0.8, 0.2], generator=torch.Generator().manual_seed(fix_seed)
         )
+        # Compute standardization stats from the train split only, then apply to
+        # train+val. This prevents validation data from leaking into the statistics.
+        group_stats = train_val.compute_group_stats(self.train_set.indices)
+        train_val.apply_standardization()
         self.idx_container = train_val.idx_list
-        group_stats = train_val.group_stats
 
         if self.label_flag:
             self.focal_loss_alpha = train_val.focal_loss_alpha
@@ -302,7 +308,8 @@ class MIMIC(Dataset):
         self.label_flag = label_flag
         self.step1_flag = step1_flag
         self.group_stats = group_stats
-        
+        self._standardized = False
+
         # MIMIC Leads
         self.leads = ['ts_Capillary Refill Rate', 'ts_Diastolic BP', 'ts_FiO2', 'ts_GCS - Eye', 'ts_GCS - Motor', 'ts_GCS - Verbal', 'ts_GCS - Total', 'ts_Glucose', 'ts_Heart Rate', 'ts_Height', 'ts_Mean BP', 'ts_SpO2', 'ts_Respiratory Rate', 'ts_Systolic BP', 'ts_Temperature', 'ts_Weight', 'ts_pH']
         self.cat_cols = ['GENDER', 'ADMISSION_TYPE', 'INSURANCE', 'ETHNICITY', 'MARITAL_STATUS']
@@ -341,33 +348,17 @@ class MIMIC(Dataset):
         # Stack into (N, 17, L)
         self.seq = np.stack([np.stack(df[lead].values) for lead in self.leads], axis=1)
 
-        # Calculate Group Statistics (Mean/Std per group) for Standardization
-        if self.task == 'Train':
-            self.group_stats = {}
-            unique_groups = df[group_id_name].unique()
-            group_ids_np = df[group_id_name].values
-            
-            for gid in tqdm(unique_groups, desc="Group Stats"):
-                mask = (group_ids_np == gid)
-                if not np.any(mask): continue
-                
-                # Slice: (N_group, 17, L)
-                group_stack = self.seq[mask]
-                
-                mean = np.mean(group_stack, axis=(0, 2), keepdims=True)
-                std = np.std(group_stack, axis=(0, 2), keepdims=True)
-                std = np.maximum(std, 1e-2)
-                self.group_stats[gid] = (mean, std)
-
-        # Standardization
-        if hasattr(self, 'group_stats') and self.group_stats is not None:
+        # Standardization statistics must come from the train split only (see
+        # compute_group_stats/apply_standardization, called after random_split).
+        # For the Test set the train-derived group_stats are passed in and applied here.
+        if self.task != 'Train' and self.group_stats is not None:
             print("Applying Standardization...")
             group_ids_np = df[group_id_name].values
-            
             for gid, (mean, std) in self.group_stats.items():
                 mask = (group_ids_np == gid)
                 if not np.any(mask): continue
                 self.seq[mask] = (self.seq[mask] - mean) / std
+            self._standardized = True
 
         # Label Handling
         if self.label_flag:
@@ -389,8 +380,37 @@ class MIMIC(Dataset):
                 self.focal_loss_alpha = n_zeros/(n_zeros+n_ones+self.num_gen+1) * 0.25 
 
         self.embd_ids = df[self.cat_cols].values.tolist()
-        self.group_id = df[group_id_name].values 
-        
+        self.group_id = df[group_id_name].values
+
+    def compute_group_stats(self, indices):
+        """Compute channel-wise (mean, std) per group using only the given indices (train split)."""
+        sub_seq = self.seq[indices]
+        sub_gids = self.group_id[indices]
+
+        self.group_stats = {}
+        for gid in tqdm(np.unique(sub_gids), desc="Group Stats (train-only)"):
+            mask = (sub_gids == gid)
+            if not np.any(mask):
+                continue
+            group_stack = sub_seq[mask]
+            mean = np.mean(group_stack, axis=(0, 2), keepdims=True)
+            std = np.std(group_stack, axis=(0, 2), keepdims=True)
+            std = np.maximum(std, 1e-2)
+            self.group_stats[gid] = (mean, std)
+        return self.group_stats
+
+    def apply_standardization(self):
+        """Standardize every sequence in place using the current group_stats."""
+        if self._standardized:
+            return
+        print("Applying Standardization...")
+        for gid, (mean, std) in self.group_stats.items():
+            mask = (self.group_id == gid)
+            if not np.any(mask):
+                continue
+            self.seq[mask] = (self.seq[mask] - mean) / std
+        self._standardized = True
+
     def __getitem__(self, index):
         seq_data = self.seq[index]
         if seq_data.dtype != np.float32:

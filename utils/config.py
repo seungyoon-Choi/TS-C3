@@ -58,6 +58,7 @@ def config_parser():
     parser.add_argument('--w_lambda', type=float, default=1, help='MI loss weight')
     parser.add_argument('--w_beta', type=float, default=1, help='swap loss weight')
     parser.add_argument('--w_gamma', type=float, default=0.05, help='ranking loss weight')
+    parser.add_argument('--seed', type=int, default=2025, help='random seed')
 
     return parser
 
