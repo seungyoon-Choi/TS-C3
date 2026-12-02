@@ -1,8 +1,24 @@
-# Beyond Time Series: Integrating Categorical Context for Robust Time Series Classification
+# When Context Matters: Addressing Contextual Heterogeneity in Time Series Classification
 
 ## Introduction
-Implementation of **Beyond Time Series: Integrating Categorical Context for Robust Time Series Classification**.  
+Implementation of **When Context Matters: Addressing Contextual Heterogeneity in Time Series Classification**.  
 Context-aware time series classification framework designed to address decision boundary and class distribution heterogeneity. The key idea is to utilize contextual prompts and context-guided augmentation to establish robust, adaptive decision boundaries.
+
+<p align="center">
+  <img src="figures/architecture.png" alt="Overall framework of TS-C3" width="100%">
+</p>
+
+Real-world time series often come with categorical exogenous features (e.g., patient profiles, machine settings), and each combination of them defines a **context group**. TS-C3 targets two forms of heterogeneity induced by these contexts:
+- **Decision boundary heterogeneity**: similar temporal patterns can belong to different classes depending on the context group.
+- **Class distribution heterogeneity**: the head/tail class ratio varies widely across context groups, so global re-weighting or resampling over- or under-emphasizes tail classes in a given group.
+
+Instead of jointly optimizing the context encoding with the downstream task, TS-C3 **decouples context learning from classification**:
+- **Backbone encoder $E$**: a backbone-agnostic time series encoder (a self-supervised encoder or a pretrained foundation model) maps each series to a representation $\mathbf{z}$ and is kept frozen afterwards.
+- **(a1) Contextual Prompt Construction**: each categorical feature is embedded by a look-up table $E_m$, and an MLP $\mathcal{F}$ aggregates them into a contextual prompt $\mathbf{p}$. A ranking loss aligns $\mathbf{p}$ with the representations of its own context group, so the prompt summarizes the group's distribution.
+- **(a2) Context-guided Augmentation**: a tail generator (transition encoder T-ENC / decoder T-DEC) learns a context- and class-conditioned shift $\boldsymbol{\delta}$ from a head representation to a tail representation, using head samples as a reference and a separate canvas (cross-injection). At generation time, $\boldsymbol{\delta}$ is borrowed from prompt-similar context groups $\mathcal{S}$ and applied to head samples of the target group, which synthesizes context-specific tail representations even for groups with very few tail samples.
+- **(b) Context-aware Classification**: the classifier $G$ takes the concatenation $[\mathbf{p} \,\|\, \mathbf{z}]$ and is trained on the real data plus the synthetic tail representations ($\mathcal{D}_{train} \cup \mathcal{D}_{aug}$), while all other modules stay frozen.
+
+Since prompts and augmentation operate only on the encoder output, TS-C3 can be combined with various time series encoders without modifying their architectures.
 
 
 ## Basics
@@ -56,3 +72,19 @@ For comprehensive details regarding the preprocessing pipeline, please refer to 
   - TSMixer: https://github.com/ditschuk/pytorch-tsmixer
   - TimeXer: https://github.com/thuml/TimeXer
   - InstructTime: https://github.com/Mingyue-Cheng/InstructTime
+
+
+## Citation
+If you find this work useful, please cite our paper:
+```bibtex
+@inproceedings{choi2027tsc3,
+  title     = {When Context Matters: Addressing Contextual Heterogeneity in Time Series Classification},
+  author    = {Choi, Seungyoon and Kim, Hyunchul and Kim, Yerin and Lee, Sangheon and Park, Chanyoung},
+  booktitle = {Proceedings of the 33rd ACM SIGKDD Conference on Knowledge Discovery and Data Mining V.1},
+  series    = {KDD '27},
+  year      = {2027},
+  address   = {San Jose, CA, USA},
+  publisher = {Association for Computing Machinery},
+  doi       = {10.1145/3862868.3871200}
+}
+```
